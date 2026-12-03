@@ -86,6 +86,23 @@ migrations/     Alembic history        tests/  pytest suite        owner_config.
 | Reviews & notifications | Course ratings (1–5, enrolled learners only, moderation page) and in-app notifications (bell + page) for payments, bookings, enrolments, certificates. Stored in `reviews` / `notifications`. |
 | Rate limits | Redis storage supported and tested (two app instances share one counter). Required on Vercel. |
 
+## Creating the real PostgreSQL database
+One command creates a production-style database (dedicated **non-superuser** role, UTF-8, schema from all migrations, real reference data):
+```bash
+# admin connection to your PostgreSQL server (superuser, or CREATEROLE + CREATEDB):
+PGHOST=localhost PGPORT=5432 PGUSER=postgres PGPASSWORD='…' ./scripts/setup_postgres.sh
+set -a; . ./.env.database; set +a                 # DATABASE_URL (password generated, file is 0600 + git-ignored)
+OWNER_EMAIL=you@example.com flask create-owner    # password typed at the hidden prompt
+flask db-status                                   # tables, foreign keys, indexes, row counts
+```
+The script refuses to touch an existing database, never prints the generated password, and loads **only real data**
+(`flask seed-reference` = the four launch categories). The fictional demo courses are a separate, optional `flask seed`.
+Hosted PostgreSQL (Neon, Supabase, Vercel Postgres…): create the database in their dashboard, put its URL in `DATABASE_URL`, then run
+`flask init-db && flask seed-reference && flask create-owner` — the same migrations apply.
+In the development sandbox this was executed against PostgreSQL 16 (scram-sha-256 over TCP): 20 tables, 21 foreign keys,
+35 indexes, 15 CHECK constraints, wrong passwords rejected, bad rows (negative price, dangling foreign key) rejected by the database itself.
+A database inside a throw-away container disappears with the container — for lasting data run the script on your own server or a hosted service.
+
 ## Database, backup and restore
 Schema and relations: **`docs/DATABASE.md`**. Local PostgreSQL/Redis for development: `docker-compose.yml` (untested in the sandbox).
 Moving from SQLite to PostgreSQL: set `DATABASE_URL`, run `flask init-db` (creates the same schema), then `flask create-owner`;

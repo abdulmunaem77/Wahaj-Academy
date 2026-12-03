@@ -158,3 +158,17 @@ def seed_sample_content():
         db.session.add(Testimonial(author_ar=aa, author_en=ae, role_ar=ra, role_en=re_, text_ar=ta, text_en=te,
                                    is_published=True, is_sample=True))
     db.session.commit()
+
+
+def seed_reference_data():
+    """REAL reference data only (no fictional courses/people): the four launch
+    categories. Site copy falls back to built-in defaults until edited, so no rows
+    are needed there. Idempotent: existing categories (by slug) are left untouched."""
+    created = 0
+    for i, (slug, ar, en, dar, den) in enumerate(CATEGORIES):
+        if not Category.query.filter_by(slug=slug).first():
+            db.session.add(Category(slug=slug, name_ar=ar, name_en=en, description_ar=dar,
+                                    description_en=den, position=i))
+            created += 1
+    db.session.commit()
+    return created

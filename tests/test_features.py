@@ -505,3 +505,27 @@ def test_new_brand_everywhere(client):
             assert name in html, (lang, url)
             assert "أفقيا" not in html and "Ufuqia" not in html and "ufuqia" not in html.lower().replace("ufuqiya-academy", ""), (lang, url)
     assert "من شغف التعلم إلى التميز" in client.get("/lang/ar", follow_redirects=True).get_data(as_text=True)
+
+
+# ------------------------------------------------------------ real-database bootstrap
+def test_seed_reference_is_real_only_and_idempotent(app):
+    from app.models import Category, Course, Instructor
+    from app.seed import seed_reference_data
+    from app.extensions import db as _db
+    # start from an empty catalogue
+    for m in (Course, Instructor, Category):
+        m.query.delete()
+    _db.session.commit()
+    assert seed_reference_data() == 4
+    assert seed_reference_data() == 0  # re-run changes nothing
+    assert sorted(c.slug for c in Category.query.all()) == ["artificial-intelligence", "digital-marketing",
+                                                           "professional-development", "technology"]
+    assert Course.query.count() == 0 and Instructor.query.count() == 0  # no fictional rows
+
+
+def test_db_status_and_seed_reference_cli(app):
+    r = app.test_cli_runner()
+    out = r.invoke(args=["seed-reference"])
+    assert out.exit_code == 0 and "Reference data ready" in out.output
+    out = r.invoke(args=["db-status"])
+    assert out.exit_code == 0 and "categories" in out.output and "foreign keys" in out.output

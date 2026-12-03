@@ -18,6 +18,31 @@ def register_cli(app):
         upgrade()
         click.echo("Database schema is up to date.")
 
+    @app.cli.command("seed-reference")
+    def seed_reference():
+        """Load the real reference data (launch categories). Safe to re-run."""
+        from .seed import seed_reference_data
+        n = seed_reference_data()
+        click.echo(f"Reference data ready ({n} new categor{'y' if n == 1 else 'ies'} added).")
+
+    @app.cli.command("db-status")
+    def db_status():
+        """Show which database the app is connected to and what it contains."""
+        from sqlalchemy import inspect, text
+        from sqlalchemy.engine import make_url
+        uri = current_app.config["SQLALCHEMY_DATABASE_URI"]
+        u = make_url(uri)
+        click.echo(f"Backend : {u.get_backend_name()}   Database: {u.database}   Host: {u.host or u.query.get('host', 'local file')}")
+        insp = inspect(db.engine)
+        tables = sorted(t for t in insp.get_table_names() if t != "alembic_version")
+        with db.engine.connect() as c:
+            ver = c.execute(text("select version_num from alembic_version")).scalar() if "alembic_version" in insp.get_table_names() else None
+            click.echo(f"Schema  : revision {ver}, {len(tables)} tables, "
+                       f"{sum(len(insp.get_foreign_keys(t)) for t in tables)} foreign keys, "
+                       f"{sum(len(insp.get_indexes(t)) for t in tables)} indexes")
+            for t in tables:
+                click.echo(f"  {t:<24}{c.execute(text(f'select count(*) from {t}')).scalar():>6}")
+
     @app.cli.command("backup-db")
     @click.option("--out", default="backups", show_default=True, help="Directory for the backup file.")
     @click.option("--keep", default=0, type=int, help="Keep only the newest N backups (0 = keep all).")
