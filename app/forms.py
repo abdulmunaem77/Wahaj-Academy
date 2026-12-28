@@ -1,15 +1,14 @@
 import re
-from datetime import timedelta
 from decimal import Decimal
 
 from flask_wtf import FlaskForm
-from wtforms import (BooleanField, DecimalField, HiddenField, IntegerField, PasswordField,
+from wtforms import (BooleanField, DecimalField, IntegerField, PasswordField,
                      SelectField, StringField, TextAreaField)
 from wtforms.fields import DateTimeLocalField
 from wtforms.validators import (DataRequired, Email, InputRequired, EqualTo, Length, NumberRange, Optional,
                                 Regexp, ValidationError)
 
-from .models import ALL_ROLES, BOOKING_STATUSES, ENROLL_STATUSES, LEVELS, utcnow
+from .models import ALL_ROLES, LEVELS
 
 SLUG_RE = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 strip = lambda v: v.strip() if isinstance(v, str) else v
@@ -118,8 +117,11 @@ class BookingForm(_F):
     notes = TextAreaField("notes", [Optional(), length(1000)], filters=[strip])
 
     def validate_when(self, field):
-        # Compared in naive-local terms; view converts to UTC afterwards.
-        pass
+        # Reject absurd years early: converting year 1 / 9999 to UTC overflows and used to crash the page.
+        if field.data and field.data.year < 2000:
+            raise ValidationError("val.booking_soon")
+        if field.data and field.data.year > 2100:
+            raise ValidationError("val.booking_far")
 
 
 class CourseSearchForm(_F):
@@ -201,6 +203,11 @@ class WorkshopForm(_Entity):
     description_ar = TextAreaField("description_ar", [REQ, length(8000)], filters=[strip])
     description_en = TextAreaField("description_en", [REQ, length(8000)], filters=[strip])
     starts_at = DateTimeLocalField("starts_at", [REQ], format="%Y-%m-%dT%H:%M")
+
+    def validate_starts_at(self, field):
+        if field.data and not (2000 <= field.data.year <= 2100):
+            raise ValidationError("val.invalid")
+
     duration_minutes = IntegerField("duration_minutes", [REQN, NumberRange(15, 1440, message="val.number")])
     capacity = IntegerField("capacity", [REQN, NumberRange(1, 5000, message="val.number")])
     price = DecimalField("price", [REQN, NumberRange(0, 100000, message="val.number")], places=2, default=Decimal("0"))

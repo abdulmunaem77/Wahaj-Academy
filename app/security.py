@@ -9,6 +9,11 @@ from .extensions import db
 from .models import AuditLog
 
 
+def page_arg(maximum=100_000):
+    """?page= clamped to a sane range (an absurd value used to overflow the SQL OFFSET and return 500)."""
+    return min(max(request.args.get("page", 1, type=int) or 1, 1), maximum)
+
+
 def is_safe_next(target):
     """Allow only same-host relative redirects (prevents open redirect)."""
     if not target or "\\" in target:

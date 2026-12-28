@@ -2,6 +2,7 @@
 MAIL_SERVER + MAIL_FROM are configured.  Never raises into a request."""
 import logging
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 from flask import current_app, url_for
@@ -25,13 +26,14 @@ def send_mail(to, subject, body, kind):
             msg = EmailMessage()
             msg["From"], msg["To"], msg["Subject"] = _clean(cfg["MAIL_FROM"]), row.to_email, row.subject
             msg.set_content(body)
+            ctx = ssl.create_default_context()  # smtplib's own default does NOT verify certificates
             if cfg["MAIL_USE_SSL"]:
-                server = smtplib.SMTP_SSL(cfg["MAIL_SERVER"], cfg["MAIL_PORT"], timeout=10)
+                server = smtplib.SMTP_SSL(cfg["MAIL_SERVER"], cfg["MAIL_PORT"], timeout=10, context=ctx)
             else:
                 server = smtplib.SMTP(cfg["MAIL_SERVER"], cfg["MAIL_PORT"], timeout=10)
             with server:
                 if cfg["MAIL_USE_TLS"] and not cfg["MAIL_USE_SSL"]:
-                    server.starttls()
+                    server.starttls(context=ctx)
                 if cfg["MAIL_USERNAME"]:
                     server.login(cfg["MAIL_USERNAME"], cfg["MAIL_PASSWORD"])
                 server.send_message(msg)
@@ -63,7 +65,7 @@ def _ser(purpose):
 def make_token(purpose, user):
     # The password-hash tail ties reset tokens to the current password: using
     # one (or changing the password) invalidates every outstanding token.
-    return _ser(purpose).dumps({"u": user.id, "e": user.email, "f": user.password_hash[-10:]})
+    return _ser(purpose).dumps({"u": user.id, "e": user.email, "f": user.session_fingerprint()})
 
 
 def read_token(purpose, token, max_age):

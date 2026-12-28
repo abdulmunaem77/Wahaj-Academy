@@ -11,7 +11,7 @@ from ..media import embed_url
 from ..models import (ENROLL_ACTIVE, ENROLL_PENDING, LEVELS, Category, Certificate, Course, Enrollment,
                       Lesson, LessonProgress, Review)
 from ..payments import cancel_open_payment, get_or_create_payment, payment_for
-from ..security import verified_or_redirect
+from ..security import page_arg, verified_or_redirect
 from ..security import audit
 
 bp = Blueprint("courses", __name__, url_prefix="/courses")
@@ -29,7 +29,6 @@ def index():
     level = request.args.get("level") if request.args.get("level") in LEVELS else ""
     price = request.args.get("price") if request.args.get("price") in ("free", "paid") else ""
     sort = request.args.get("sort") if request.args.get("sort") in ("new", "price_asc", "price_desc") else "new"
-    page = request.args.get("page", 1, type=int) or 1
 
     query = Course.query.filter_by(is_published=True)
     if q:
@@ -49,7 +48,7 @@ def index():
     order = {"new": Course.created_at.desc(), "price_asc": Course.price.asc(),
              "price_desc": Course.price.desc()}[sort]
     pagination = query.order_by(order, Course.id.desc()).paginate(
-        page=max(page, 1), per_page=current_app.config["PER_PAGE"], error_out=False)
+        page=page_arg(), per_page=current_app.config["PER_PAGE"], error_out=False)
     categories = Category.query.order_by(Category.position).all()
     return render_template("courses/index.html", pagination=pagination, categories=categories,
                            q=q, cat=cat if category else "", level=level, price=price, sort=sort,
@@ -102,6 +101,10 @@ def enroll(slug):
     if blocked:
         return blocked
     status = ENROLL_ACTIVE if course.is_free else ENROLL_PENDING
+    if status == ENROLL_PENDING and existing:  # cancelled earlier but already paid: do not charge/hold twice
+        prior = payment_for(current_user, "course", existing.id)
+        if prior and prior.status == "confirmed":
+            status = ENROLL_ACTIVE
     try:
         if existing:  # re-enrol after cancellation
             existing.status = status
@@ -115,6 +118,8 @@ def enroll(slug):
         flash("course.enrolled", "success")
         return redirect(url_for("courses.learn", slug=slug))
     enr = _enrollment(course)
+    if enr is None:  # lost a double-submit race
+        return redirect(url_for("courses.detail", slug=slug))
     pay = get_or_create_payment(current_user, "course", enr.id, course.title_en, course.price)
     flash("course.pending", "success")
     return redirect(url_for("pay.view", pid=pay.id))
@@ -176,7 +181,7 @@ def toggle_lesson(slug, lesson_id):
 
 
 def _new_code():
-    return "UF-" + secrets.token_hex(5).upper()
+    return "WJ-" + secrets.token_hex(8).upper()
 
 
 @bp.route("/<slug>/certificate")
@@ -196,7 +201,11 @@ def certificate(slug):
         cert = Certificate(user_id=current_user.id, course_id=course.id, code=_new_code(),
                            holder_name=current_user.name)
         db.session.add(cert)
-        db.session.commit()
+        try:
+            db.session.commit()
+        except IntegrityError:  # two tabs at once: use the one that won
+            db.session.rollback()
+            cert = Certificate.query.filter_by(user_id=current_user.id, course_id=course.id).one()
         audit("certificate_issued", f"certificate:{cert.id}")
         from ..notify import notify
         notify(current_user.id, "certificate", "صدرت شهادتك", "Your certificate was issued",

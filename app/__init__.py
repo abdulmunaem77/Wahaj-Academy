@@ -3,17 +3,24 @@ import os
 from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for
 from flask_login import current_user
 from flask_wtf.csrf import CSRFError
 from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.routing import IntegerConverter
 
-from config import Config, TestConfig, ephemeral_secret
+from config import Config, ephemeral_secret
 
 from .extensions import csrf, db, limiter, login_manager, migrate
 from .i18n import LANGS, month_name, translate
 
 log = logging.getLogger("wahj")
+
+
+class SafeIntConverter(IntegerConverter):
+    """``<int:id>`` that 404s for values no database integer column can hold (instead of a 500)."""
+    def __init__(self, map, fixed_digits=0, min=None, max=None, signed=False):
+        super().__init__(map, fixed_digits, min, 2**31 - 1 if max is None else max, signed)
 
 
 def create_app(config_object=None):
@@ -45,6 +52,7 @@ def create_app(config_object=None):
     if hosts and not app.config.get("TESTING"):
         app.config["TRUSTED_HOSTS"] = hosts  # reject forged Host headers (reset-link poisoning)
 
+    app.url_map.converters["int"] = SafeIntConverter  # must precede blueprint registration
     db.init_app(app)
     migrate.init_app(app, db)
     csrf.init_app(app)
@@ -73,6 +81,14 @@ def current_lang():
 
 
 def _register_hooks(app):
+    @app.before_request
+    def reject_nul_bytes():
+        """PostgreSQL cannot store NUL (0x00) in text and would answer 500; no honest client sends it."""
+        for source in (request.args, request.form):
+            for key, value in source.items(multi=True):
+                if "\x00" in key or "\x00" in value:
+                    abort(400)
+
     @app.before_request
     def force_password_change():
         if (current_user.is_authenticated and current_user.must_change_password

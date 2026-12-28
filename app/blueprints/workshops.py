@@ -59,10 +59,18 @@ def register(slug):
     blocked = verified_or_redirect(url_for("workshops.detail", slug=slug))
     if blocked:
         return blocked
-    if ws.seats_left <= 0:
+    # lock the workshop row so concurrent requests cannot oversell the last seats (no-op on SQLite)
+    locked = db.session.query(Workshop).filter_by(id=ws.id).with_for_update().one()
+    taken = WorkshopRegistration.query.filter(WorkshopRegistration.workshop_id == ws.id,
+                                              WorkshopRegistration.status != "cancelled").count()
+    if taken >= locked.capacity:
         flash("ws.full", "error")
         return redirect(url_for("workshops.detail", slug=slug))
     status = "registered" if not ws.price else "pending"  # paid seats are held until payment is confirmed
+    if status == "pending" and reg:  # cancelled earlier but already paid
+        prior = payment_for(current_user, "workshop", reg.id)
+        if prior and prior.status == "confirmed":
+            status = "registered"
     try:
         if reg:
             reg.status = status

@@ -12,7 +12,7 @@ from datetime import timezone
 
 from flask import (Blueprint, abort, current_app, flash, redirect, render_template, request,
                    url_for)
-from flask_login import current_user, login_required
+from flask_login import current_user
 from sqlalchemy import func, or_
 
 from .. import current_lang
@@ -22,12 +22,12 @@ from ..forms import (AdminLoginForm, CategoryForm, ContentForm, CourseForm, Empt
                      StatusForm, TestimonialForm, WorkshopForm)
 from ..i18n import CONTENT_KEYS, site_default
 from ..mailer import send_mail
-from ..models import (Review, Notification, PAYMENT_STATUSES, EmailOutbox, Payment, BOOKING_STATUSES, ENROLL_STATUSES, ROLE_OWNER, ROLE_STUDENT, STAFF_ROLES,
+from ..models import (Review, PAYMENT_STATUSES, EmailOutbox, Payment, BOOKING_STATUSES, ENROLL_STATUSES, ROLE_OWNER, ROLE_STUDENT, STAFF_ROLES,
                       AuditLog, Category, ConsultationBooking, ConsultationService, ContactMessage,
                       Course, Enrollment, Instructor, Lesson, SiteContent, Testimonial, User,
                       Workshop, WorkshopRegistration, utcnow)
 from .. import payments as pay_service
-from ..security import audit, audit_as, permission_required, safe_next
+from ..security import audit, page_arg, permission_required
 from .auth import authenticate, complete_login
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
@@ -53,7 +53,7 @@ def need(permission):
 
 
 def _page():
-    return max(request.args.get("page", 1, type=int) or 1, 1)
+    return page_arg()
 
 
 def _like(term):

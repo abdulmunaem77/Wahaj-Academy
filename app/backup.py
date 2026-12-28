@@ -61,8 +61,16 @@ def _require(tool):
 def backup(uri, out_dir, keep=0):
     """Create a backup file and return its path. ``keep`` > 0 prunes older backups."""
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     k = kind(uri)
+    old_umask = os.umask(0o077)  # files/dirs are private from the first byte (they hold personal data)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return _backup(uri, out_dir, keep, k)
+    finally:
+        os.umask(old_umask)
+
+
+def _backup(uri, out_dir, keep, k):
     if k == "sqlite":
         src = _url(uri).database
         if not src or src == ":memory:" or not Path(src).exists():

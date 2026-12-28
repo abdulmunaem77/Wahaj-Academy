@@ -5,7 +5,7 @@ from ..extensions import db, limiter
 from ..forms import ContactForm
 from ..models import (Certificate, Category, ConsultationService, ContactMessage, Course, Testimonial,
                       Workshop, utcnow)
-from ..security import audit, is_safe_next
+from ..security import is_safe_next
 from .. import current_lang
 from ..i18n import LANGS, site_text
 

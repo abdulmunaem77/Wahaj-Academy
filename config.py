@@ -55,7 +55,7 @@ class Config:
     RATELIMIT_ENABLED = True
     RATELIMIT_STORAGE_URI = os.environ.get("RATELIMIT_STORAGE_URI", "memory://")
     RATELIMIT_HEADERS_ENABLED = True
-    TRUSTED_PROXY_COUNT = int(os.environ.get("TRUSTED_PROXY_COUNT", "0"))
+    TRUSTED_PROXY_COUNT = int(os.environ.get("TRUSTED_PROXY_COUNT", "1" if os.environ.get("VERCEL") else "0"))
 
     # E-mail (SMTP). Leave MAIL_SERVER empty to run without sending: messages are
     # then only recorded in the owner-visible outbox.
@@ -85,8 +85,13 @@ class Config:
     @classmethod
     def validate(cls):
         """Called once at startup."""
+        if cls.ON_VERCEL and not cls.SECRET_KEY:  # an ephemeral key differs per serverless instance: logins would break randomly
+            raise RuntimeError("SECRET_KEY must be set on Vercel.")
         if cls.IS_PRODUCTION and not cls.SECRET_KEY:
             raise RuntimeError("SECRET_KEY must be set when APP_ENV=production.")
+        if cls.IS_PRODUCTION and cls.MAIL_ENABLED and not cls.PUBLIC_BASE_URL:
+            # otherwise reset/verification links would be built from the (forgeable) Host header
+            raise RuntimeError("Set PUBLIC_BASE_URL when e-mail is enabled in production.")
         if cls.ON_VERCEL and cls.SQLALCHEMY_DATABASE_URI.startswith("sqlite") and cls.IS_PRODUCTION:
             raise RuntimeError("Vercel's filesystem is ephemeral: set DATABASE_URL to a PostgreSQL database.")
         if cls.ON_VERCEL and cls.RATELIMIT_STORAGE_URI.startswith("memory"):

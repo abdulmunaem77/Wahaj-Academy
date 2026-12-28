@@ -147,8 +147,11 @@ rate-limit counters need Redis.
 > The Vercel configuration was written from Vercel's documented Python-runtime conventions and the entry point was exercised locally
 > (boots, health check, production guards), but a real Vercel build could not be run from the development sandbox.
 
+## Code & security review
+See **`docs/SECURITY_REVIEW.md`** — 15 defects found and fixed (each with a regression test), what was verified sound, and the residual risks.
+
 ## Verification performed
-`pytest` (125 tests) passes on **SQLite** and on **PostgreSQL 16** (`TEST_DATABASE_URL`), on Python 3.13 and on Python 3.12 from a clean venv
+`pytest` (173 tests) passes on **SQLite** and on **PostgreSQL 16** (`TEST_DATABASE_URL`), on Python 3.13 and on Python 3.12 from a clean venv
 using only `requirements.txt`; migrations were applied to a populated SQLite database and to PostgreSQL; Redis-shared rate limiting was run against a real Redis;
 pages were screenshotted in Chromium (AR/EN, desktop/mobile) with no console/CSP errors.
 

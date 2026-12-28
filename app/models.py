@@ -4,8 +4,11 @@ Written with portable SQLAlchemy types only so the same schema runs on SQLite
 (development) and PostgreSQL (production).  Bilingual content uses paired
 ``*_ar`` / ``*_en`` columns.
 """
+import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 
+from flask import current_app
 from flask_login import UserMixin
 from sqlalchemy import CheckConstraint, UniqueConstraint
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -65,6 +68,15 @@ class User(UserMixin, db.Model):
     def is_active(self):
         return self.is_active_account
 
+    def session_fingerprint(self):
+        """Keyed digest of the current password hash. Bound into login sessions and e-mailed
+        tokens: changing the password invalidates them all, and nothing of the hash is exposed."""
+        key = current_app.config["SECRET_KEY"].encode()
+        return hmac.new(key, (self.password_hash or "").encode(), hashlib.sha256).hexdigest()[:16]
+
+    def get_id(self):
+        return f"{self.id}:{self.session_fingerprint()}"
+
     def set_password(self, password):
         self.password_hash = generate_password_hash(password, method="scrypt")
 
@@ -104,9 +116,14 @@ class User(UserMixin, db.Model):
 @login_manager.user_loader
 def load_user(user_id):
     try:
-        return db.session.get(User, int(user_id))
+        uid, fp = str(user_id).split(":", 1)
+        user = db.session.get(User, int(uid))
     except (TypeError, ValueError):
         return None
+    # stale sessions (password changed/reset) and deactivated accounts are rejected
+    if user is None or not user.is_active_account or not hmac.compare_digest(user.session_fingerprint(), fp):
+        return None
+    return user
 
 
 class Bilingual:

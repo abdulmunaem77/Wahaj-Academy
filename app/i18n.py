@@ -41,9 +41,13 @@ def site_default(key, lang):
 def site_text(key, lang):
     """DB value (owner-edited) with fallback to the built-in default."""
     try:
+        from flask import g
         from .extensions import db
         from .models import SiteContent
-        row = db.session.get(SiteContent, key)
+        cache = g.__dict__.setdefault("_site_rows", {})
+        if key not in cache:
+            cache[key] = db.session.get(SiteContent, key)
+        row = cache[key]
         if row:
             v = row.value_ar if lang == "ar" else row.value_en
             if v:

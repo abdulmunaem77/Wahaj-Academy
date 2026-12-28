@@ -315,14 +315,14 @@ def test_certificate_requires_completion_and_is_verifiable(app, client, student)
     r = client.get("/courses/generative-ai-everyday-work/certificate")
     assert r.status_code == 200 and Certificate.query.count() == 1
     cert = Certificate.query.one()
-    assert cert.code.startswith("UF-") and cert.holder_name in r.get_data(as_text=True)
+    assert cert.code.startswith("WJ-") and cert.holder_name in r.get_data(as_text=True)
     assert "تجريبي" in r.get_data(as_text=True) or "not an accredited" in r.get_data(as_text=True)  # sample course is labelled
     client.get("/courses/generative-ai-everyday-work/certificate")
     assert Certificate.query.count() == 1  # idempotent
     anon = app.test_client()
     assert anon.get(f"/verify/{cert.code}").status_code == 200
     assert anon.get(f"/verify/{cert.code.lower()}").status_code == 200
-    assert anon.get("/verify/UF-DOESNOTEXIST").status_code == 404
+    assert anon.get("/verify/WJ-DOESNOTEXIST").status_code == 404
 
 
 def test_certificate_not_for_unenrolled_or_pending(client, student):
@@ -512,10 +512,7 @@ def test_seed_reference_is_real_only_and_idempotent(app):
     from app.models import Category, Course, Instructor
     from app.seed import seed_reference_data
     from app.extensions import db as _db
-    # start from an empty catalogue
-    for m in (Course, Instructor, Category):
-        m.query.delete()
-    _db.session.commit()
+    _db.session.remove(); _db.drop_all(); _db.create_all()  # genuinely empty catalogue (FK-safe)
     assert seed_reference_data() == 4
     assert seed_reference_data() == 0  # re-run changes nothing
     assert sorted(c.slug for c in Category.query.all()) == ["artificial-intelligence", "digital-marketing",

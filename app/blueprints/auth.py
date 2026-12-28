@@ -1,3 +1,4 @@
+import hmac
 import time
 
 from flask import (Blueprint, abort, current_app, flash, redirect, render_template, request,
@@ -5,7 +6,7 @@ from flask import (Blueprint, abort, current_app, flash, redirect, render_templa
 from flask_login import current_user, login_required, login_user, logout_user
 
 from .. import totp
-from ..extensions import db, limiter
+from ..extensions import db, email_key, limiter
 from ..forms import (ForgotForm, LoginForm, PasswordChangeForm, ProfileForm, RegisterForm,
                      ResetForm, TwoFADisableForm, TwoFAForm)
 from ..mailer import external_url, make_token, read_token, send_mail
@@ -86,6 +87,7 @@ def send_verification(user):
 # ---------------------------------------------------------------- register/login
 @bp.route("/register", methods=["GET", "POST"])
 @limiter.limit("10 per hour", methods=["POST"])
+@limiter.limit("3 per hour", key_func=email_key, methods=["POST"])
 def register():
     if current_user.is_authenticated:
         return redirect(url_for("student.dashboard"))
@@ -221,6 +223,7 @@ def resend_verification():
 # ---------------------------------------------------------------- password reset
 @bp.route("/forgot-password", methods=["GET", "POST"])
 @limiter.limit("5 per hour", methods=["POST"])
+@limiter.limit("3 per hour", key_func=email_key, methods=["POST"])  # protects the victim's mailbox from many IPs
 def forgot_password():
     form = ForgotForm()
     if form.validate_on_submit():
@@ -242,7 +245,7 @@ def forgot_password():
 def reset_password(token):
     data = read_token("reset", token, 3600)
     user = db.session.get(User, data["u"]) if data else None
-    if (not user or user.email != data["e"] or user.password_hash[-10:] != data["f"]
+    if (not user or user.email != data["e"] or not hmac.compare_digest(user.session_fingerprint(), data["f"])
             or not user.is_active_account):
         flash("auth.reset_bad", "error")
         return redirect(url_for("auth.forgot_password"))
@@ -289,6 +292,8 @@ def change_password():
             current_user.set_password(form.password.data)
             current_user.must_change_password = False
             db.session.commit()
+            login_user(current_user._get_current_object())  # new session id; every OTHER session is now invalid
+            session.permanent = True
             audit("password_change", current_user.email)
             flash("account.password_changed", "success")
             return redirect(url_for("admin.dashboard" if current_user.is_staff else "student.dashboard"))
