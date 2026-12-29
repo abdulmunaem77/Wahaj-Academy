@@ -39,6 +39,7 @@ def authenticate(email, password, staff_only=False):
     ok = user.check_password(password or "") and user.is_active_account \
         and (user.is_staff or not staff_only)
     if not ok:
+        db.session.refresh(user, with_for_update=True)  # the 2FA step shares this counter: never overwrite it
         user.register_failure(cfg["MAX_FAILED_LOGINS"], cfg["LOCKOUT_MINUTES"])
         db.session.commit()
         audit_as(email, "login_failed", "bad_credentials")
@@ -66,7 +67,7 @@ def complete_login(user, remember, next_url, staff_area):
         if lang:
             session["lang"] = lang
         session["pending_2fa"] = {"uid": user.id, "remember": bool(remember), "next": next_url or "",
-                                  "staff": staff_area, "ts": int(time.time()), "tries": 0}
+                                  "staff": staff_area, "ts": int(time.time())}
         return redirect(url_for("auth.twofa_login"))
     start_session(user, remember)
     if staff_area:
@@ -137,9 +138,18 @@ def twofa_login():
         session.pop("pending_2fa", None)
         flash("auth.2fa_expired", "error")
         return redirect(url_for("admin.login" if pend and pend.get("staff") else "auth.login"))
-    user = db.session.get(User, pend["uid"])
     form = TwoFAForm()
-    if form.validate_on_submit() and user and user.is_active_account and user.totp_enabled:
+    submitted = form.validate_on_submit()
+    # A code submission locks the user row (no-op on SQLite), so parallel requests for one account are
+    # handled one at a time: no failure goes uncounted and no code is spent twice.
+    user = db.session.get(User, pend["uid"], with_for_update=submitted, populate_existing=True)
+    login_page = "admin.login" if pend.get("staff") else "auth.login"
+    if user and user.is_locked:  # checked before any TOTP or backup code is looked at
+        session.pop("pending_2fa", None)
+        audit_as(user.email, "2fa_blocked", "locked")
+        flash("auth.invalid", "error")
+        return redirect(url_for(login_page))
+    if submitted and user and user.is_active_account and user.totp_enabled:
         code = form.code.data
         step = totp.verify(user.totp_secret, code, user.totp_last_step)
         ok = False
@@ -154,15 +164,16 @@ def twofa_login():
             db.session.commit()
             session.pop("pending_2fa", None)
             return complete_login_after_2fa(user, pend)
-        pend["tries"] = pend.get("tries", 0) + 1
-        session["pending_2fa"] = pend
+        # counted on the account, never in the cookie: replaying an old cookie cannot reset it
+        cfg = current_app.config
+        user.register_failure(cfg["MAX_FAILED_LOGINS"], cfg["LOCKOUT_MINUTES"])
+        locked = user.is_locked
+        db.session.commit()
         audit_as(user.email, "2fa_failed")
-        if pend["tries"] >= 5:
+        if locked:
             session.pop("pending_2fa", None)
-            user.register_failure(1, current_app.config["LOCKOUT_MINUTES"])
-            db.session.commit()
             flash("auth.invalid", "error")
-            return redirect(url_for("admin.login" if pend["staff"] else "auth.login"))
+            return redirect(url_for(login_page))
         form.code.errors.append("val.2fa_code")
     return render_template("auth/twofa_login.html", form=form)
 

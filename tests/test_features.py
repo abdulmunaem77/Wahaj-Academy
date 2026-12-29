@@ -1,5 +1,8 @@
+import os
 import re
+import threading
 import time
+from datetime import timedelta
 
 import pytest
 
@@ -238,6 +241,164 @@ def test_2fa_attempts_limited(app, student):
     with c.session_transaction() as s:
         assert "pending_2fa" not in s
     assert c.get("/dashboard").status_code == 302
+
+
+def arm_2fa(user):
+    """Switch 2FA on directly; returns the plain backup codes."""
+    codes, stored = totp.new_backup_codes()
+    user.totp_secret, user.totp_enabled, user.backup_codes = totp.new_secret(), True, stored
+    db.session.commit()
+    return codes
+
+
+def good_code(user):
+    return totp._code(user.totp_secret, int(time.time() // 30))
+
+
+def wrong_code(user):
+    step = int(time.time() // 30)
+    valid = {totp._code(user.totp_secret, step + d) for d in (-1, 0, 1, 2)}
+    return next(c for c in ("000000", "111111", "222222", "333333", "444444") if c not in valid)
+
+
+def password_step(app, email="student@example.com"):
+    """Pass the password step; returns (client, csrf token, pending-2FA session cookie)."""
+    c = app.test_client()
+    assert "/login/2fa" in login(c, email).headers["Location"]
+    token = csrf_from(c.get("/login/2fa").get_data(as_text=True))
+    return c, token, c.get_cookie("session").value
+
+
+def send_code(client, token, code, cookie=None):
+    if cookie:
+        client.set_cookie("session", cookie)
+    return client.post("/login/2fa", data={"code": code, "csrf_token": token})
+
+
+def reload(user):
+    db.session.expire_all()
+    return user
+
+
+def lock(user):
+    user.locked_until = utcnow() + timedelta(minutes=15)
+    db.session.commit()
+
+
+def test_2fa_failures_are_counted_on_the_server(app, student):
+    arm_2fa(student)
+    c, token, _ = password_step(app)
+    for n in range(1, 5):
+        assert send_code(c, token, wrong_code(student)).status_code == 200
+        assert reload(student).failed_logins == n and not student.is_locked
+    r = send_code(c, token, wrong_code(student))
+    assert r.status_code == 302 and r.headers["Location"].endswith("/login")
+    assert reload(student).is_locked
+
+
+def test_2fa_replayed_cookie_cannot_reset_the_counter(app, student):
+    arm_2fa(student)
+    c, token, cookie = password_step(app)
+    for _ in range(8):
+        send_code(c, token, wrong_code(student), cookie)
+    assert reload(student).is_locked
+    assert AuditLog.query.filter_by(action="2fa_failed").count() == 5
+
+
+def test_2fa_locked_account_rejects_a_valid_totp_code(app, student):
+    arm_2fa(student)
+    c, token, cookie = password_step(app)
+    lock(student)
+    r = send_code(c, token, good_code(student), cookie)
+    assert r.status_code == 302 and r.headers["Location"].endswith("/login")
+    assert c.get("/dashboard").status_code == 302
+    assert reload(student).is_locked and student.totp_last_step == 0
+
+
+def test_2fa_locked_account_rejects_a_backup_code_without_spending_it(app, student):
+    codes = arm_2fa(student)
+    stored = student.backup_codes
+    c, token, cookie = password_step(app)
+    lock(student)
+    send_code(c, token, codes[0], cookie)
+    assert c.get("/dashboard").status_code == 302
+    assert reload(student).backup_codes == stored
+
+
+def test_2fa_new_password_step_does_not_reset_the_counter(app, student):
+    arm_2fa(student)
+    c, token, _ = password_step(app)
+    for _ in range(3):
+        send_code(c, token, wrong_code(student))
+    c, token, _ = password_step(app)
+    assert reload(student).failed_logins == 3
+    for _ in range(2):
+        send_code(c, token, wrong_code(student))
+    assert reload(student).is_locked
+
+
+@pytest.mark.parametrize("method", ["totp", "backup"])
+def test_2fa_success_resets_the_counter(app, student, method):
+    codes = arm_2fa(student)
+    c, token, _ = password_step(app)
+    for _ in range(4):
+        send_code(c, token, wrong_code(student))
+    r = send_code(c, token, good_code(student) if method == "totp" else codes[0])
+    assert r.status_code == 302 and r.headers["Location"].endswith("/dashboard")
+    assert c.get("/dashboard").status_code == 200
+    assert reload(student).failed_logins == 0 and not student.is_locked
+
+
+def test_2fa_login_works_again_after_the_lock_expires(app, student):
+    arm_2fa(student)
+    student.locked_until = utcnow() - timedelta(seconds=1)
+    db.session.commit()
+    c, token, _ = password_step(app)
+    assert send_code(c, token, good_code(student)).status_code == 302
+    assert c.get("/dashboard").status_code == 200
+
+
+def fire_together(app, cookie, token, code, n):
+    """POST the same code from ``n`` copies of one pending session at the same instant."""
+    barrier, results = threading.Barrier(n), []
+
+    def worker():
+        with app.app_context():
+            c = app.test_client()
+            c.set_cookie("session", cookie)
+            barrier.wait()
+            r = send_code(c, token, code)
+            results.append((r.status_code, r.headers.get("Location", "")))
+            db.session.remove()
+
+    threads = [threading.Thread(target=worker) for _ in range(n)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(results) == n and all(status < 500 for status, _ in results), results
+    db.session.expire_all()
+    return results
+
+
+needs_row_locks = pytest.mark.skipif(
+    not os.environ.get("TEST_DATABASE_URL", "").startswith("postgresql"),
+    reason="row-level locking is only meaningful on PostgreSQL (set TEST_DATABASE_URL)")
+
+
+@needs_row_locks
+def test_2fa_parallel_wrong_codes_cannot_outrun_the_limit(app, student):
+    arm_2fa(student)
+    _, token, cookie = password_step(app)
+    fire_together(app, cookie, token, wrong_code(student), 12)
+    assert student.is_locked
+    assert AuditLog.query.filter_by(action="2fa_failed").count() == 5
+
+
+@needs_row_locks
+def test_2fa_parallel_requests_spend_a_backup_code_once(app, student):
+    codes = arm_2fa(student)
+    _, token, cookie = password_step(app)
+    results = fire_together(app, cookie, token, codes[0], 4)
+    assert sum(loc.endswith("/dashboard") for _, loc in results) == 1, results
 
 
 def test_2fa_pending_step_expires(app, student):
