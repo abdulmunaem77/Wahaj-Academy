@@ -214,3 +214,31 @@ def test_concurrent_registrations_never_oversell_the_last_seat(app):
     db.session.expire_all()
     assert all(code < 500 for code in results), results
     assert WorkshopRegistration.query.filter_by(workshop_id=ws.id, status="registered").count() == 1
+
+
+# 16 ── a copied .env.example must keep the safe defaults and point at a usable database ──
+def test_empty_boolean_variable_means_default(monkeypatch):
+    import config
+    monkeypatch.setenv("REQUIRE_STAFF_2FA", "  ")
+    assert config._bool("REQUIRE_STAFF_2FA", True) is True
+    assert config._bool("REQUIRE_STAFF_2FA", False) is False
+    monkeypatch.setenv("REQUIRE_STAFF_2FA", "0")
+    assert config._bool("REQUIRE_STAFF_2FA", True) is False
+
+
+def test_env_example_keeps_defaults(monkeypatch):
+    from pathlib import Path
+
+    from dotenv import dotenv_values
+
+    import config
+    values = dotenv_values(config.BASE_DIR / ".env.example")
+    for name in ("DATABASE_URL", "REQUIRE_STAFF_2FA", "REQUIRE_EMAIL_VERIFICATION"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in values.items():
+        monkeypatch.setenv(name, value or "")
+    monkeypatch.delenv("VERCEL", raising=False)
+    assert config._bool("REQUIRE_STAFF_2FA", True) is True
+    assert config._bool("REQUIRE_EMAIL_VERIFICATION", True) is True
+    path = Path(config._db_url().removeprefix("sqlite:///"))
+    assert path.is_absolute() and path.parent == config.BASE_DIR / "instance"

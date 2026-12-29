@@ -23,7 +23,9 @@ def _db_url():
 
 
 def _bool(name, default=False):
-    return os.environ.get(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
+    """An unset OR empty variable means ``default`` (``NAME=`` in .env must not switch a safeguard off)."""
+    value = os.environ.get(name, "").strip().lower()
+    return value in {"1", "true", "yes", "on"} if value else default
 
 
 class Config:
